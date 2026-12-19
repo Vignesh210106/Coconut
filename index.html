@@ -157,8 +157,8 @@
         </div>
         <div class="step-card">
           <div class="step-num">Step 4</div>
-          <h3>Pay on delivery</h3>
-          <p>Cash or UPI at your doorstep once you've checked the order. No advance needed.</p>
+          <h3>Pay online or on delivery</h3>
+          <p>Pay online by UPI/card, or cash/UPI on delivery once you've checked the order.</p>
         </div>
       </div>
     </div>
@@ -213,7 +213,7 @@
           <textarea id="notes" name="notes" rows="2" placeholder="Landmark, preferred time, special instructions…"></textarea>
         </div>
 
-        <div class="order-total-row">
+        <div class="form-row">             <label>Payment Method *</label>             <label><input type="radio" name="paymentMethod" value="online" /> Pay Online (UPI / Card / Netbanking)</label>             <label><input type="radio" name="paymentMethod" value="cod" checked /> Pay on Delivery (Cash / UPI)</label>           </div>            <div class="order-total-row">
           <span>Order Total</span>
           <span id="orderTotal">₹0</span>
         </div>
@@ -270,6 +270,6 @@
   </div>
 </div>
 
-<script src="script.js"></script>
+<script src="https://sdk.cashfree.com/js/v3/cashfree.js"></script> <script src="script.js"></script>
 </body>
 </html>
