@@ -61,6 +61,8 @@ function productFromRow(row) {
     stock: Number(row.stock),
     description: row.description || '',
     emoji: row.emoji || '🥥',
+    // Frontend product cards display a minimum order quantity.
+    minOrder: Number(row.min_order || row.minOrder || 1),
   };
 }
 
@@ -98,7 +100,7 @@ const store = {
       const rows = await supabase('/products?select=id,name,price,unit,stock,description,emoji&order=id.asc');
       return rows.map(productFromRow);
     }
-    return loadLocalDb().products;
+    return loadLocalDb().products.map((p) => ({ minOrder: 1, ...p }));
   },
 
   async adjustStock(productId, delta) {
