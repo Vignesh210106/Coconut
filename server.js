@@ -28,6 +28,17 @@ const ALERT_EMAIL_FROM = process.env.ALERT_EMAIL_FROM || 'Thanjavur Fresh Coconu
 const WHATSAPP_PHONE = (process.env.WHATSAPP_PHONE || '').replace(/\D/g, '');
 const CALLMEBOT_APIKEY = process.env.CALLMEBOT_APIKEY || '';
 
+// Online payments via Cashfree (optional, env-gated).
+// CASHFREE_ENV: "sandbox" for testing, "production" for live money.
+const CASHFREE_APP_ID = process.env.CASHFREE_APP_ID || '';
+const CASHFREE_SECRET_KEY = process.env.CASHFREE_SECRET_KEY || '';
+const CASHFREE_ENV = (process.env.CASHFREE_ENV || 'sandbox').toLowerCase();
+const CASHFREE_BASE = process.env.CASHFREE_API_URL
+  || (CASHFREE_ENV === 'production' ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg');
+const CASHFREE_ENABLED = Boolean(CASHFREE_APP_ID && CASHFREE_SECRET_KEY);
+const PUBLIC_BACKEND_URL = (process.env.PUBLIC_BACKEND_URL || 'https://coconut-backend-fzcx.onrender.com').replace(/\/+$/, '');
+const FRONTEND_SITE_URL = (process.env.FRONTEND_SITE_URL || 'https://vignesh210106.github.io/Coconut/');
+
 const SEED_PRODUCTS = [
   { id: 1, name: 'Tender Coconut', price: 45, unit: 'piece', stock: 120, description: 'Fresh green tender coconut, full of sweet water', emoji: '🥥' },
   { id: 2, name: 'Mature Coconut', price: 30, unit: 'piece', stock: 200, description: 'Fully matured brown coconut for cooking', emoji: '🥥' },
@@ -176,6 +187,32 @@ const store = {
     return order;
   },
 
+  async getOrder(orderId) {
+    if (USE_SUPABASE) {
+      const rows = await supabase(`/orders?order_id=eq.${encodeURIComponent(orderId)}&select=*`);
+      return rows && rows[0] ? orderFromRow(rows[0]) : null;
+    }
+    return loadLocalDb().orders.find((o) => o.orderId === orderId) || null;
+  },
+
+  async updateOrderPayment(orderId, status, payment) {
+    if (USE_SUPABASE) {
+      const rows = await supabase(`/orders?order_id=eq.${encodeURIComponent(orderId)}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({ status, payment }),
+      });
+      return rows && rows[0] ? orderFromRow(rows[0]) : null;
+    }
+    const db = loadLocalDb();
+    const order = db.orders.find((o) => o.orderId === orderId);
+    if (!order) return null;
+    order.status = status;
+    order.payment = payment;
+    saveLocalDb(db);
+    return order;
+  },
+
   async insertProduct(product) {
     if (USE_SUPABASE) {
       const rows = await supabase('/products', {
@@ -228,7 +265,7 @@ function orderAlertText(order) {
   return [
     `🥥 New coconut order ${order.orderId}`,
     ...lines,
-    `Total: ₹${order.total} (pay on delivery)`,
+    `Total: ₹${order.total} (${order.payment === 'paid_online' ? 'PAID ONLINE ✅' : 'pay on delivery'})`,
     `Customer: ${order.customer.name}`,
     `Phone: ${order.customer.phone}`,
     order.customer.email ? `Email: ${order.customer.email}` : null,
@@ -282,6 +319,73 @@ async function sendOrderAlerts(order) {
   }
 }
 
+// ---------- Cashfree payments ----------
+async function cashfree(pathname, options = {}) {
+  const response = await fetch(`${CASHFREE_BASE}${pathname}`, {
+    ...options,
+    headers: {
+      'x-client-id': CASHFREE_APP_ID,
+      'x-client-secret': CASHFREE_SECRET_KEY,
+      'x-api-version': '2023-08-01',
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+  const text = await response.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!response.ok) {
+    const message = (data && (data.message || data.code)) || `Cashfree error (${response.status})`;
+    throw new Error(message);
+  }
+  return data;
+}
+
+async function createCashfreeOrder(order) {
+  const phoneDigits = order.customer.phone.replace(/\D/g, '').slice(-10);
+  return cashfree('/orders', {
+    method: 'POST',
+    body: JSON.stringify({
+      order_id: order.orderId,
+      order_amount: order.total,
+      order_currency: 'INR',
+      customer_details: {
+        customer_id: `cust_${phoneDigits}`,
+        customer_name: order.customer.name,
+        customer_phone: phoneDigits,
+        ...(order.customer.email ? { customer_email: order.customer.email } : {}),
+      },
+      order_meta: {
+        return_url: `${FRONTEND_SITE_URL}?order_id={order_id}`,
+        notify_url: `${PUBLIC_BACKEND_URL}/api/payments/cashfree/webhook`,
+      },
+      order_note: `Thanjavur Fresh Coconuts order ${order.orderId}`,
+    }),
+  });
+}
+
+// Marks an order paid exactly once and sends the alert then.
+async function markOrderPaid(orderId) {
+  const existing = await store.getOrder(orderId);
+  if (!existing) return null;
+  if (existing.payment === 'paid_online') return existing;
+  const updated = await store.updateOrderPayment(orderId, 'confirmed', 'paid_online');
+  if (updated) await sendOrderAlerts(updated);
+  return updated;
+}
+
+function verifyCashfreeWebhook(rawBody, signature, timestamp) {
+  if (!CASHFREE_SECRET_KEY || !signature || !timestamp) return false;
+  const expected = crypto
+    .createHmac('sha256', CASHFREE_SECRET_KEY)
+    .update(timestamp + rawBody)
+    .digest('base64');
+  const a = Buffer.from(expected);
+  const b = Buffer.from(String(signature));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 // ---------- HTTP helpers ----------
 function allowedOrigin(origin) {
   if (!origin) return '*';
@@ -317,6 +421,18 @@ function readJson(req) {
   });
 }
 
+function readRaw(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 1_000_000) reject(new Error('Request too large'));
+    });
+    req.on('end', () => resolve(raw));
+    req.on('error', reject);
+  });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
@@ -332,6 +448,10 @@ const server = http.createServer(async (req, res) => {
         alerts: {
           email: Boolean(RESEND_API_KEY && ALERT_EMAIL_TO),
           whatsapp: Boolean(WHATSAPP_PHONE && CALLMEBOT_APIKEY),
+        },
+        payments: {
+          cashfree: CASHFREE_ENABLED,
+          mode: CASHFREE_ENABLED ? CASHFREE_ENV : null,
         },
       });
     }
@@ -397,6 +517,16 @@ const server = http.createServer(async (req, res) => {
         total += product.price * quantity;
       }
 
+      const payOnline = ['online', 'cashfree', 'pay_online'].includes(
+        String(body.paymentMethod || body.payment_method || '').toLowerCase()
+      );
+      if (payOnline && !CASHFREE_ENABLED) {
+        return send(req, res, 503, {
+          success: false,
+          message: 'Online payment is not available right now. Please choose Pay on Delivery.',
+        });
+      }
+
       // Reserve stock atomically; roll back if any item runs out.
       const reserved = [];
       for (const item of orderItems) {
@@ -414,8 +544,8 @@ const server = http.createServer(async (req, res) => {
         items: orderItems,
         total,
         note,
-        status: 'pending_confirmation',
-        payment: 'pay_on_delivery',
+        status: payOnline ? 'pending_payment' : 'pending_confirmation',
+        payment: payOnline ? 'online_pending' : 'pay_on_delivery',
         createdAt: new Date().toISOString(),
       };
 
@@ -426,6 +556,29 @@ const server = http.createServer(async (req, res) => {
         throw error;
       }
 
+      if (payOnline) {
+        // Alert only after Cashfree confirms payment (verify/webhook).
+        try {
+          const cfOrder = await createCashfreeOrder(order);
+          return send(req, res, 201, {
+            success: true,
+            message: 'Order created. Complete payment to confirm.',
+            orderId: order.orderId,
+            total: order.total,
+            payment: order.payment,
+            paymentSessionId: cfOrder.payment_session_id,
+            cashfreeMode: CASHFREE_ENV === 'production' ? 'production' : 'sandbox',
+          });
+        } catch (error) {
+          await store.updateOrderPayment(order.orderId, 'cancelled', 'online_failed');
+          for (const done of reserved) await store.adjustStock(done.productId, done.quantity);
+          return send(req, res, 502, {
+            success: false,
+            message: 'Could not start online payment. Please try Pay on Delivery.',
+          });
+        }
+      }
+
       await sendOrderAlerts(order);
 
       return send(req, res, 201, {
@@ -434,6 +587,51 @@ const server = http.createServer(async (req, res) => {
         orderId: order.orderId,
         total: order.total,
         payment: order.payment,
+      });
+    }
+
+    // Cashfree webhook: signed server-to-server payment confirmation.
+    if (req.method === 'POST' && pathname === '/api/payments/cashfree/webhook') {
+      const raw = await readRaw(req);
+      const ok = verifyCashfreeWebhook(
+        raw,
+        req.headers['x-webhook-signature'],
+        req.headers['x-webhook-timestamp']
+      );
+      if (!ok) return send(req, res, 401, { success: false, message: 'Invalid signature' });
+      let payload = {};
+      try { payload = JSON.parse(raw || '{}'); } catch { /* ignore */ }
+      const data = payload.data || {};
+      const cfOrder = data.order || {};
+      const payment = data.payment || {};
+      const orderId = cfOrder.order_id;
+      if (orderId && (payment.payment_status === 'SUCCESS' || cfOrder.order_status === 'PAID')) {
+        await markOrderPaid(orderId);
+      }
+      return send(req, res, 200, { success: true });
+    }
+
+    // Frontend calls this after returning from Cashfree checkout.
+    if (req.method === 'POST' && pathname === '/api/payments/cashfree/verify') {
+      if (!CASHFREE_ENABLED) {
+        return send(req, res, 503, { success: false, message: 'Online payment is not configured' });
+      }
+      const { orderId } = await readJson(req);
+      if (!orderId) return send(req, res, 400, { success: false, message: 'orderId is required' });
+      const cfOrder = await cashfree(`/orders/${encodeURIComponent(orderId)}`);
+      if (cfOrder.order_status === 'PAID') {
+        const order = await markOrderPaid(orderId);
+        return send(req, res, 200, {
+          success: true, paid: true, orderId,
+          total: order ? order.total : Number(cfOrder.order_amount),
+          payment: 'paid_online',
+          message: 'Payment successful. Order confirmed.',
+        });
+      }
+      return send(req, res, 200, {
+        success: true, paid: false, orderId,
+        status: cfOrder.order_status,
+        message: 'Payment not completed yet.',
       });
     }
 

@@ -23,3 +23,9 @@ services:
         sync: false
       - key: CALLMEBOT_APIKEY
         sync: false
+      - key: CASHFREE_APP_ID
+        sync: false
+      - key: CASHFREE_SECRET_KEY
+        sync: false
+      - key: CASHFREE_ENV
+        value: sandbox
