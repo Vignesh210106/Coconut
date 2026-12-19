@@ -17,7 +17,7 @@
 // ---------------------------------------------------------------------------
 const API_BASE_URL = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
   ? "http://localhost:4000/api"
-  : "https://YOUR-BACKEND-DOMAIN.com/api"; // <-- replace after deploying the backend
+  : "https://coconut-backend-fzcx.onrender.com/api"; // <-- replace after deploying the backend
 
 let PRODUCTS = [];
 const quantities = {}; // productId -> qty
