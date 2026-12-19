@@ -276,15 +276,22 @@ const server = http.createServer(async (req, res) => {
       return send(req, res, 200, product);
     }
 
-    // Place order — exact payload shape your frontend sends
+    // Place order. Accepts the live frontend shape
+    // { customerName, phone, email, address, notes, items: [{ id, qty }] }
+    // and the nested shape { customer: {...}, items: [{ productId, quantity }] }.
     if (req.method === 'POST' && pathname === '/api/orders') {
       const body = await readJson(req);
-      const customer = body.customer || {};
+      const customer = body.customer || {
+        name: body.customerName,
+        phone: body.phone,
+        email: body.email,
+        address: body.address,
+      };
       const name = String(customer.name || '').trim();
       const phone = String(customer.phone || '').trim();
       const address = String(customer.address || '').trim();
       const email = String(customer.email || '').trim();
-      const note = String(body.note || '').trim();
+      const note = String(body.note || body.notes || '').trim();
       const items = Array.isArray(body.items) ? body.items : [];
 
       if (!name || !phone || !address || items.length === 0) {
@@ -300,9 +307,10 @@ const server = http.createServer(async (req, res) => {
 
       // Price/total recalculated from real product data, never the browser.
       for (const item of items) {
-        const product = products.find((p) => p.id === Number(item.productId));
-        const quantity = Number(item.quantity);
-        if (!product) return send(req, res, 400, { success: false, message: `Product ${item.productId} not found` });
+        const productId = item.productId ?? item.id;
+        const product = products.find((p) => p.id === Number(productId));
+        const quantity = Number(item.quantity ?? item.qty);
+        if (!product) return send(req, res, 400, { success: false, message: `Product ${productId} not found` });
         if (!Number.isInteger(quantity) || quantity <= 0) {
           return send(req, res, 400, { success: false, message: `Invalid quantity for ${product.name}` });
         }
@@ -350,6 +358,7 @@ const server = http.createServer(async (req, res) => {
         message: 'Order placed. We will call you to confirm delivery.',
         orderId: order.orderId,
         total: order.total,
+        payment: order.payment,
       });
     }
 
