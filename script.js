@@ -152,7 +152,7 @@ async function handleOrderSubmit(e) {
   const phone = document.getElementById("phone").value.trim();
   const email = document.getElementById("email").value.trim();
   const address = document.getElementById("address").value.trim();
-  const notes = document.getElementById("notes").value.trim();
+  const notes = document.getElementById("notes").value.trim(); const paymentMethod = document.querySelector('input[name="paymentMethod"]:checked')?.value || "cod";
 
   // ---- Client-side validation (fast feedback; server re-validates too) ----
   if (!customerName) {
@@ -197,19 +197,19 @@ async function handleOrderSubmit(e) {
     const res = await fetch(`${API_BASE_URL}/orders`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ customerName, phone, email, address, notes, items }),
+      body: JSON.stringify({ customerName, phone, email, address, notes, items, paymentMethod }),
     });
 
     const data = await res.json();
 
     if (!res.ok) {
-      setFormMessage(data.error || "Something went wrong. Please try again or call us.", "error");
+      setFormMessage(data.message || data.error || "Something went wrong. Please try again or call us.", "error");
       submitBtn.disabled = false;
       submitBtn.textContent = "Place Order";
       return;
     }
 
-    showSuccessModal(data.orderId);
+    if (data.paymentSessionId) { const cashfree = Cashfree({ mode: data.cashfreeMode || "sandbox" }); cashfree.checkout({ paymentSessionId: data.paymentSessionId, redirectTarget: "_self" }); return; } showSuccessModal(data.orderId);
     document.getElementById("orderForm").reset();
     Object.keys(quantities).forEach((id) => (quantities[id] = 0));
     renderOrderItems();
@@ -238,7 +238,7 @@ function hideSuccessModal() {
 // ---------------------------------------------------------------------------
 // Init
 // ---------------------------------------------------------------------------
-document.addEventListener("DOMContentLoaded", () => {
+async function verifyPaymentReturn(orderId) { try { const res = await fetch(`${API_BASE_URL}/payments/cashfree/verify`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ orderId }) }); const data = await res.json(); if (data.paid) { showSuccessModal(orderId); setFormMessage("Payment successful. Order confirmed.", "success"); } else { setFormMessage("Payment was not completed. Your order is not confirmed. Please try again or choose Pay on Delivery.", "error"); } } catch (err) { console.error(err); setFormMessage("Could not verify payment. Please call us at 7397250301.", "error"); } finally { history.replaceState({}, "", window.location.pathname); } } document.addEventListener("DOMContentLoaded", () => { const returnOrderId = new URLSearchParams(window.location.search).get("order_id"); if (returnOrderId) { verifyPaymentReturn(returnOrderId); }
   loadProducts();
   document.getElementById("orderForm").addEventListener("submit", handleOrderSubmit);
   document.getElementById("modalCloseBtn").addEventListener("click", hideSuccessModal);
