@@ -21,6 +21,13 @@ const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SER
 const USE_SUPABASE = Boolean(SUPABASE_URL && SUPABASE_KEY);
 const DB_FILE = path.join(__dirname, 'data', 'db.json');
 
+// Order alerts (optional, env-gated). Email via Resend, WhatsApp via CallMeBot.
+const RESEND_API_KEY = process.env.RESEND_API_KEY || '';
+const ALERT_EMAIL_TO = process.env.ALERT_EMAIL_TO || '';
+const ALERT_EMAIL_FROM = process.env.ALERT_EMAIL_FROM || 'Thanjavur Fresh Coconuts <onboarding@resend.dev>';
+const WHATSAPP_PHONE = (process.env.WHATSAPP_PHONE || '').replace(/\D/g, '');
+const CALLMEBOT_APIKEY = process.env.CALLMEBOT_APIKEY || '';
+
 const SEED_PRODUCTS = [
   { id: 1, name: 'Tender Coconut', price: 45, unit: 'piece', stock: 120, description: 'Fresh green tender coconut, full of sweet water', emoji: '🥥' },
   { id: 2, name: 'Mature Coconut', price: 30, unit: 'piece', stock: 200, description: 'Fully matured brown coconut for cooking', emoji: '🥥' },
@@ -213,6 +220,68 @@ const store = {
   },
 };
 
+// ---------- Order alerts ----------
+function orderAlertText(order) {
+  const lines = order.items.map(
+    (item) => `- ${item.name} x ${item.quantity} = ₹${item.lineTotal}`
+  );
+  return [
+    `🥥 New coconut order ${order.orderId}`,
+    ...lines,
+    `Total: ₹${order.total} (pay on delivery)`,
+    `Customer: ${order.customer.name}`,
+    `Phone: ${order.customer.phone}`,
+    order.customer.email ? `Email: ${order.customer.email}` : null,
+    `Address: ${order.customer.address}`,
+    order.note ? `Notes: ${order.note}` : null,
+    'Please call the customer to confirm delivery.',
+  ].filter(Boolean).join('\n');
+}
+
+async function sendEmailAlert(order, text) {
+  if (!RESEND_API_KEY || !ALERT_EMAIL_TO) return 'email not configured';
+  const response = await fetch(process.env.RESEND_API_URL || 'https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: ALERT_EMAIL_FROM,
+      to: [ALERT_EMAIL_TO],
+      subject: `🥥 New order ${order.orderId} — ₹${order.total} — ${order.customer.name}`,
+      text,
+    }),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new Error(`Resend error ${response.status}`);
+  return 'email sent';
+}
+
+async function sendWhatsAppAlert(text) {
+  if (!WHATSAPP_PHONE || !CALLMEBOT_APIKEY) return 'whatsapp not configured';
+  const base = process.env.CALLMEBOT_API_URL || 'https://api.callmebot.com/whatsapp.php';
+  const url = `${base}?phone=${encodeURIComponent(WHATSAPP_PHONE)}`
+    + `&text=${encodeURIComponent(text)}`
+    + `&apikey=${encodeURIComponent(CALLMEBOT_APIKEY)}`;
+  const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!response.ok) throw new Error(`CallMeBot error ${response.status}`);
+  return 'whatsapp sent';
+}
+
+// Alerts never block or fail an order: the order is already saved.
+async function sendOrderAlerts(order) {
+  const text = orderAlertText(order);
+  const results = await Promise.allSettled([
+    sendEmailAlert(order, text),
+    sendWhatsAppAlert(text),
+  ]);
+  for (const result of results) {
+    if (result.status === 'fulfilled') console.log(`Order ${order.orderId} alert: ${result.value}`);
+    else console.error(`Order ${order.orderId} alert failed: ${result.reason.message}`);
+  }
+}
+
 // ---------- HTTP helpers ----------
 function allowedOrigin(origin) {
   if (!origin) return '*';
@@ -260,6 +329,10 @@ const server = http.createServer(async (req, res) => {
         success: true,
         message: 'Thanjavur Fresh Coconuts backend is running',
         database: USE_SUPABASE ? 'supabase' : 'local-file (testing only)',
+        alerts: {
+          email: Boolean(RESEND_API_KEY && ALERT_EMAIL_TO),
+          whatsapp: Boolean(WHATSAPP_PHONE && CALLMEBOT_APIKEY),
+        },
       });
     }
 
@@ -352,6 +425,8 @@ const server = http.createServer(async (req, res) => {
         for (const done of reserved) await store.adjustStock(done.productId, done.quantity);
         throw error;
       }
+
+      await sendOrderAlerts(order);
 
       return send(req, res, 201, {
         success: true,
